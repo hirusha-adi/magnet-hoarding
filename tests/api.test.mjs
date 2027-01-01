@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import sharp from 'sharp'
 import { createApp } from '../server/app.mjs'
 
@@ -195,6 +197,44 @@ async function createAgent(admin, url, name = 'Importer') {
   const importer = client(url, { Authorization: 'Bearer ' + token })
   return { token, agent, importer }
 }
+
+function runSkill(origin, token, data) {
+  const script = fileURLToPath(new URL('../skills/magnet-add/scripts/add-magnet.mjs', import.meta.url))
+  const env = { MAGNET_BASE_URL: origin, MAGNET_AGENT_TOKEN: token }
+  return new Promise(resolve => {
+    const child = execFile(process.execPath, [script], { env }, (error, stdout, stderr) => {
+      resolve({ code: error?.code ?? 0, stdout, stderr })
+    })
+    child.stdin.end(JSON.stringify(data))
+  })
+}
+
+test('the agent skill returns links, respects limits and keeps secrets out of its output', async t => {
+  const { admin, url } = await setup(t, { rateLimits: { admin: 2 }, now: () => 0 })
+  const { token, agent } = await createAgent(admin, url)
+  const body = { uri: uri + '&tr=https%3A%2F%2Fexample.org', tags: ['α', 'C++'], description: 'A "demo"' }
+  const run = async (origin = url, credential = token) => {
+    const result = await runSkill(origin, credential, body)
+    assert.ok(!result.stdout.includes(token) && !result.stderr.includes(token))
+    assert.ok(!result.stdout.includes(uri) && !result.stderr.includes(uri))
+    return result
+  }
+  assert.match((await run('http://example.invalid')).stderr, /HTTPS/)
+  assert.match((await run(url, '')).stderr, /MAGNET_AGENT_TOKEN/)
+  const saved = await run()
+  assert.equal(saved.code, 0, saved.stderr)
+  const { id } = JSON.parse(saved.stdout)
+  const receipt = { id, created: true, url: url + '/#magnet/' + id }
+  assert.deepEqual(JSON.parse(saved.stdout), receipt)
+  assert.deepEqual(JSON.parse((await run()).stdout), { ...receipt, created: false })
+  const { magnet } = await admin.get('/magnets/' + id)
+  for (const [key, value] of Object.entries(body)) assert.deepEqual(magnet[key], value)
+  assert.match((await run()).stderr, /Retry after 30 seconds/)
+  await admin.delete('/agent-tokens/' + agent.id)
+  const rejected = await run()
+  assert.equal(rejected.code, 1)
+  assert.match(rejected.stderr, /rejected/)
+})
 
 test('only admins manage agent tokens and bearer access is limited to submissions', async t => {
   const { admin, url } = await setup(t)
