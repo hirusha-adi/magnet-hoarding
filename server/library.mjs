@@ -1,28 +1,31 @@
+import { promisify } from 'node:util'
 import express from 'express'
 import multer from 'multer'
 import sharp from 'sharp'
 import { requireAdmin } from './access.mjs'
 import { transaction } from './database.mjs'
+import { limitConcurrency } from './rate-limits.mjs'
 import { readId, readText, RequestError } from './validation.mjs'
 
 const pageSize = 24
 const maxImages = 10
 const thumbSize = 640
-const readForm = multer({
+const readForm = promisify(multer({
   limits: {
     fileSize: 8 * 1024 * 1024, files: maxImages,
     fields: 6, fieldSize: 128 * 1024, fieldNestingDepth: 0,
   },
-}).array('images', maxImages)
+}).array('images', maxImages))
 
-function upload(req, res, next) {
-  readForm(req, res, error => {
-    if (!error) return next()
+async function upload(req, res) {
+  try {
+    await readForm(req, res)
+  } catch (error) {
     if (error.code === 'LIMIT_FILE_SIZE') {
-      return next(new RequestError(413, 'Each image must be 8 MiB or smaller.'))
+      throw new RequestError(413, 'Each image must be 8 MiB or smaller.')
     }
-    next(new RequestError(400, 'Check the form fields and attach up to 10 images.'))
-  })
+    throw new RequestError(400, 'Check the form fields and attach up to 10 images.')
+  }
 }
 
 function rasterHeader(bytes) {
@@ -183,6 +186,7 @@ export function installLibrary(api, db, limits) {
   })
 
   async function saveMagnet(req, res) {
+    await upload(req, res)
     const { title, description, uri } = readFields(req.body)
     const tags = readTags(req.body.tags)
     const previous = req.method === 'PUT' ? findMagnet(readId(req.params.id)) : null
@@ -233,7 +237,8 @@ export function installLibrary(api, db, limits) {
     })
     res.status(previous ? 200 : 201).json({ magnet: findMagnet(id) })
   }
-  const save = [requireAdmin, limits.admin, express.json({ limit: '1mb' }), upload, saveMagnet]
+  const withUploadSlot = limitConcurrency(2)
+  const save = [requireAdmin, limits.admin, express.json({ limit: '1mb' }), withUploadSlot(saveMagnet)]
   api.post('/magnets', save)
   api.put('/magnets/:id', save)
   api.delete('/magnets/:id', requireAdmin, limits.admin, (req, res) => {

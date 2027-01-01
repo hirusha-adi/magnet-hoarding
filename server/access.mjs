@@ -2,6 +2,7 @@ import { createHash, randomBytes, scrypt, scryptSync } from 'node:crypto'
 import { promisify } from 'node:util'
 import express from 'express'
 import { transaction } from './database.mjs'
+import { limitConcurrency } from './rate-limits.mjs'
 import { readId, readText, RequestError } from './validation.mjs'
 
 const derive = promisify(scrypt)
@@ -41,6 +42,7 @@ export function requireAdmin(req, res, next) {
 
 export function installAccess(api, db, adminKey, secureCookies, limits) {
   const json = express.json({ limit: '1mb' })
+  const withKeySlot = limitConcurrency(4)
   const salt = db.prepare('SELECT salt FROM settings').get().salt
   configureAdministrator(db, adminKey, salt)
 
@@ -68,7 +70,7 @@ export function installAccess(api, db, adminKey, secureCookies, limits) {
   })
 
   api.get('/session', (req, res) => res.json({ user: req.user ?? null }))
-  api.post('/login', limits.login, json, async (req, res) => {
+  api.post('/login', limits.login, json, withKeySlot(async (req, res) => {
     const key = findKey.get(await derive(readKey(req.body?.key), salt, 32))
     if (!key) throw new RequestError(401, 'Invalid access key.')
 
@@ -82,7 +84,7 @@ export function installAccess(api, db, adminKey, secureCookies, limits) {
     })
     res.cookie(cookieName, token, { ...cookieOptions, maxAge: sessionLifetime })
     res.json({ user: { name: key.name, role: key.role } })
-  })
+  }))
   api.post('/logout', (req, res) => {
     if (req.tokenHash) forgetToken.run(req.tokenHash)
     res.clearCookie(cookieName, cookieOptions).status(204).end()
@@ -100,7 +102,7 @@ export function installAccess(api, db, adminKey, secureCookies, limits) {
     `).all()
     res.json({ keys })
   })
-  api.post('/keys', requireAdmin, limits.keys, json, async (req, res) => {
+  api.post('/keys', requireAdmin, limits.keys, json, withKeySlot(async (req, res) => {
     const name = readText(req.body?.name, 'Name', 80, true)
     const digest = await derive(readKey(req.body?.key), salt, 32)
     const createdAt = new Date().toISOString()
@@ -114,7 +116,7 @@ export function installAccess(api, db, adminKey, secureCookies, limits) {
       return { id, name: label, createdAt, lastUsedAt: null }
     })
     res.status(201).json({ key })
-  })
+  }))
   api.delete('/keys/:id', requireAdmin, limits.admin, (req, res) => {
     const result = db.prepare("DELETE FROM access_keys WHERE id = ? AND role = 'member'").run(readId(req.params.id))
     if (!result.changes) throw new RequestError(404, 'Key not found.')

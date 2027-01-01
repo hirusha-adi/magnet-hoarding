@@ -22,6 +22,21 @@ function reject(res, waitMs) {
   })
 }
 
+// A burst may fit a rate limit but still exhaust memory if all jobs run at once.
+// Hold the slot until processing finishes, even if the client disconnects.
+export function limitConcurrency(max) {
+  let active = 0
+  return handler => async (req, res) => {
+    if (active >= max) return reject(res, 1000)
+    active++
+    try {
+      await handler(req, res)
+    } finally {
+      active--
+    }
+  }
+}
+
 // Each request costs one period of credit. Refill in integer units to avoid
 // rounding errors at the exact instant the next request becomes affordable.
 function bucket(limit, period, refundSuccess = false) {
