@@ -20,10 +20,10 @@ function magnetForm(fields = {}, images = []) {
 }
 
 // A separate cookie jar for each visitor, talking to the actual HTTP server.
-function client(url) {
+function client(url, extraHeaders = {}) {
   let cookie
   async function request(method, path, data, status) {
-    const headers = { 'X-Requested-With': 'Magnet' }
+    const headers = { 'X-Requested-With': 'Magnet', ...extraHeaders }
     if (cookie) headers.Cookie = cookie
     const isJson = data !== undefined && !(data instanceof FormData)
     if (isJson) headers['Content-Type'] = 'application/json'
@@ -38,6 +38,10 @@ function client(url) {
     if (res.headers.get('content-type')?.startsWith('image/')) return res.blob()
     const body = await res.json()
     if (!res.ok) assert.ok(body.error)
+    if (res.status === 429) {
+      assert.ok(Number.isInteger(body.retryAfter) && body.retryAfter > 0)
+      assert.equal(res.headers.get('Retry-After'), String(body.retryAfter))
+    }
     return body
   }
   return {
@@ -48,9 +52,9 @@ function client(url) {
   }
 }
 
-async function setup(t) {
+async function setup(t, options = {}) {
   const databaseDir = await mkdtemp(join(tmpdir(), 'magnets-test-'))
-  const app = createApp({ databaseDir, adminKey, secureCookies: false })
+  const app = createApp({ databaseDir, adminKey, secureCookies: false, ...options })
   const server = app.listen(0, '127.0.0.1')
   t.after(async () => {
     await new Promise(resolve => server.close(resolve))
@@ -64,6 +68,90 @@ async function setup(t) {
   assert.equal(user.role, 'admin')
   return { admin, url, databaseDir }
 }
+
+test('direct IP limits ignore forwarded addresses and refill gradually', async t => {
+  let now = 0
+  const { url } = await setup(t, { rateLimits: { requests: 3, login: 2 }, now: () => now })
+  // Setup used one successful login. The second attempt counts even though it failed.
+  await client(url, { 'X-Forwarded-For': '192.0.2.1' }).post('/login', { key: 'wrong' }, 401)
+  const guest = client(url, { 'X-Forwarded-For': '192.0.2.2' })
+  assert.equal((await guest.post('/login', { key: adminKey }, 429)).retryAfter, 30)
+  assert.equal((await guest.get('/session', 429)).retryAfter, 20)
+  assert.equal((await fetch(url + '/healthz')).status, 200)
+  now = 19_999
+  assert.equal((await guest.get('/session', 429)).retryAfter, 1)
+  now = 20_000
+  await guest.get('/session')
+  now = 40_000
+  await guest.post('/login', { key: adminKey })
+  await guest.get('/session', 429)
+})
+
+test('HTTPS trusts one proxy hop and groups IPv6 clients by /64', async t => {
+  const { url } = await setup(t, { origin: 'https://magnets.plzhack.me', rateLimits: { requests: 1 } })
+  const via = chain => client(url, { 'X-Forwarded-For': chain })
+  await via('192.0.2.1, 2001:db8:1:2::1').get('/session')
+  await via('192.0.2.2, 2001:0db8:0001:0002:abcd::3').get('/session', 429)
+  await via('192.0.2.2, 2001:db8:1:3::1').get('/session')
+})
+
+test('successful logins refund the failure quota and hourly comment limits survive minute refills', async t => {
+  let now = 0
+  const rateLimits = { failures: 1, login: 12, comments_hourly: 1 }
+  const { admin, url } = await setup(t, { rateLimits, now: () => now })
+  const guest = client(url)
+  await guest.post('/login', { key: 'wrong' }, 401)
+  assert.equal((await guest.post('/login', { key: adminKey }, 429)).retryAfter, 900)
+  const { magnet } = await admin.post('/magnets', magnetForm())
+  const path = '/magnets/' + magnet.id + '/comments'
+  await admin.post(path, { body: 'one' })
+  now = 900_000
+  await guest.post('/login', { key: adminKey })
+  assert.equal((await guest.post(path, { body: 'early' }, 429)).retryAfter, 2700)
+  now = 3_600_000
+  await guest.post(path, { body: 'two' })
+})
+
+test('read, image and comment limits are separate and shared across sessions of a key', async t => {
+  const { admin, url } = await setup(t, { rateLimits: { reads: 2, images: 1, comments: 1 } })
+  const png = await sharp({ create: { width: 1, height: 1, channels: 3, background: 'red' } }).png().toBuffer()
+  const { magnet } = await admin.post('/magnets', magnetForm({}, [new Blob([png])]))
+  const path = '/magnets/' + magnet.id
+  const image = '/images/' + magnet.images[0]
+  const first = client(url), second = client(url), other = client(url)
+  await admin.post('/keys', { key: 'a', name: 'Reader' })
+  await admin.post('/keys', { key: 'b', name: 'Reader' })
+  await first.post('/login', { key: 'a' })
+  await second.post('/login', { key: 'a' })
+  await other.post('/login', { key: 'b' })
+  await first.get('/magnets')
+  await second.get('/tags')
+  await first.get(path, 429)
+  await first.get(image + '?thumbnail=1')
+  await second.get(image, 429)
+  await first.post(path + '/comments', { body: 'one' })
+  await second.post(path + '/comments', { body: 'blocked' }, 429)
+  await other.get(image)
+  await other.post(path + '/comments', { body: 'two' })
+  assert.deepEqual((await other.get(path)).comments.map(c => c.body), ['one', 'two'])
+})
+
+test('admin throttling precedes multipart parsing and leaves stored data intact', async t => {
+  let now = 0
+  const { admin } = await setup(t, { rateLimits: { admin: 2, keys: 1 }, now: () => now })
+  await admin.post('/keys', { key: 'reader' })
+  const { magnet } = await admin.post('/magnets', magnetForm())
+  const path = '/magnets/' + magnet.id
+  // This exceeds the multipart file limit and would otherwise produce a 400.
+  await admin.put(path, magnetForm({}, Array(11).fill(new Blob(['invalid']))), 429)
+  await admin.delete(path, 429)
+  assert.deepEqual((await admin.get(path)).magnet, magnet)
+  now = 30_000
+  assert.equal((await admin.post('/keys', { key: 'blocked' }, 429)).retryAfter, 30)
+  assert.equal((await admin.get('/keys')).keys.length, 1)
+  now = 60_000
+  await admin.delete(path)
+})
 
 test('key-only sessions, exact free-form key matching and immediate revocation', async t => {
   const { admin, url, databaseDir } = await setup(t)
