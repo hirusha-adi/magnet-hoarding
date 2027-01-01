@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { errorText } from './api'
 
 export function Brand() {
-  return <span className="brand"><img src="/mark.svg" alt="" width="32" height="32" />Magnet Hoard</span>
+  return <span className="brand"><img src="/mark.svg" alt="" width="32" height="32" />Magnet</span>
 }
 
 export function Busy() {
