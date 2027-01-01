@@ -6,6 +6,15 @@ services:
     environment:
       ADMIN_KEY: "${ADMIN_KEY:?Set ADMIN_KEY in .env}"
       APP_ORIGIN: "${APP_ORIGIN:-https://magnets.plzhack.me}"
+      RATE_LIMIT_REQUESTS: "${RATE_LIMIT_REQUESTS:-}"
+      RATE_LIMIT_LOGIN: "${RATE_LIMIT_LOGIN:-}"
+      RATE_LIMIT_FAILURES: "${RATE_LIMIT_FAILURES:-}"
+      RATE_LIMIT_READS: "${RATE_LIMIT_READS:-}"
+      RATE_LIMIT_IMAGES: "${RATE_LIMIT_IMAGES:-}"
+      RATE_LIMIT_COMMENTS: "${RATE_LIMIT_COMMENTS:-}"
+      RATE_LIMIT_COMMENTS_HOURLY: "${RATE_LIMIT_COMMENTS_HOURLY:-}"
+      RATE_LIMIT_ADMIN: "${RATE_LIMIT_ADMIN:-}"
+      RATE_LIMIT_KEYS: "${RATE_LIMIT_KEYS:-}"
     # Rootless Docker maps UID 0 to the host user who owns ./database.
     user: "${APP_USER:-0:0}"
     cap_drop: [ALL]
