@@ -1,2 +1,63 @@
-# magnet-hoarding
-A simple web application to hoard rare magnet URLs. 
+# Magnet Hoard
+
+A small, key-only library for magnet URLs. The app stores links, notes, images and comments in SQLite. **Open magnet** hands a link to the visitor’s torrent client. The server never downloads torrent content.
+
+## Access
+
+| Capability | Member key | Admin key |
+| --- | --- | --- |
+| Search titles, descriptions and URLs, view images, open and copy links | Yes | Yes |
+| Post comments | Yes | Yes |
+| Add, edit and delete magnets and their images | No | Yes |
+| Delete comments and create or revoke member keys | No | Yes |
+
+Set `ADMIN_KEY` in `.env` to choose the administrator key. Sign in with it, then open **Admin panel → Create key**. The optional display name appears on comments. Copy the new key before closing the dialog. Anyone with the key can sign in, so share it privately.
+
+Keys are case-sensitive, preserve whitespace and can be any nonempty, unique text. There are no length minimums or character rules. SQLite stores scrypt digests of keys. Sessions last 30 days. Revoking a member key immediately invalidates its sessions and keeps previous comments. To rotate the admin key, edit `.env` and recreate the container with `docker compose up -d`. This signs out the old administrator sessions.
+
+## Local use
+
+Use Node.js 24 or newer. In a fresh checkout, copy `.env.example` to `.env`, set `ADMIN_KEY` and keep the other settings commented out.
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+Open [127.0.0.1:3984](http://127.0.0.1:3984). For development with hot reload, use `npm run dev` to serve both the frontend and the API on the URL printed by Vite. Run `npm test` for the HTTP and SQLite integration tests, which use temporary databases.
+
+## Deploy at magnets.plzhack.me
+
+1. Put the project in `/srv/hirusha-magnets/` on the Docker host. Copy `.env.example` to `.env`, set a unique `ADMIN_KEY` and run `chmod 600 .env`. Keep the key out of Git.
+2. Confirm that the shared external network `intranet_1` exists and that Caddy is connected. The Compose defaults suit the rootless Docker host. On rootful Docker, set `APP_USER` in `.env` to the numeric UID and GID of the owner of `./database`, for example `1000:1000`.
+3. From the project directory, run the following as the Docker user.
+
+   ```sh
+   docker compose up -d --build --wait
+   docker compose ps
+   ```
+
+4. Point the hostname at the Caddy host. Add the [site block](Caddyfile.example) to the existing `/etc/caddy/Caddyfile`.
+
+   ```caddyfile
+   magnets.plzhack.me {
+       reverse_proxy hirusha-magnets:3000
+   }
+   ```
+
+5. Validate the configuration, reload Caddy and check the endpoint.
+
+   ```sh
+   docker exec caddy caddy validate --config /etc/caddy/Caddyfile &&
+     docker exec caddy caddy reload --config /etc/caddy/Caddyfile
+   curl --fail https://magnets.plzhack.me/healthz
+   ```
+
+Caddy terminates HTTPS. The app exposes port 3000 only to the Docker network. Compose sets `APP_ORIGIN=https://magnets.plzhack.me` for origin checks and secure cookies. If the hostname changes, update both Caddy and `APP_ORIGIN`.
+
+## Data and images
+
+The app creates `./database/magnets.sqlite` on first run. Compose mounts the whole directory at `/database`, including SQLite’s WAL and shared-memory files. For a consistent offline backup, stop the service, copy the entire directory, then start the service. Keep `.env` separately protected.
+
+In **Add magnet** or **Edit magnet**, choose files, drag them in or paste from the clipboard. Use the pencil on an image to replace it in place. Each magnet can hold up to 10 JPEG, PNG, WebP or GIF files, each up to 8 MiB and 40 megapixels. The app saves WebP stills with a maximum long edge of 4096 pixels and creates smaller previews for browsing. Animated uploads use their first frame.
