@@ -5,6 +5,5 @@ export default defineConfig({
   plugins: [react()],
   server: {
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/database/**', '**/*.sqlite*'] },
-    proxy: { '/api': 'http://127.0.0.1:3984' },
   },
 })
