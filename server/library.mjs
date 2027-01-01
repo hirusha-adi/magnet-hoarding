@@ -10,7 +10,7 @@ const thumbSize = 640
 const readForm = multer({
   limits: {
     fileSize: 8 * 1024 * 1024, files: maxImages,
-    fields: 5, fieldSize: 128 * 1024, fieldNestingDepth: 0,
+    fields: 6, fieldSize: 128 * 1024, fieldNestingDepth: 0,
   },
 }).array('images', maxImages)
 
@@ -62,6 +62,30 @@ function readFields(body) {
   return { title, description, uri }
 }
 
+function tagName(value) {
+  if (typeof value !== 'string') throw new RequestError(400, 'Tags must be text.')
+  return readText(value.normalize().replace(/\s+/g, ' '), 'Tag name', 64)
+}
+
+function readTags(value) {
+  if (value === undefined) return
+  let names
+  try {
+    names = typeof value === 'string' ? JSON.parse(value) : value
+  } catch {
+    throw new RequestError(400, 'Invalid tag list.')
+  }
+  if (!Array.isArray(names)) throw new RequestError(400, 'Invalid tag list.')
+  const tags = new Map()
+  for (const item of names) {
+    const name = tagName(item)
+    const folded = name.toLowerCase()
+    if (!tags.has(folded)) tags.set(folded, name)
+    if (tags.size > 32) throw new RequestError(400, 'A magnet can have up to 32 tags.')
+  }
+  return tags
+}
+
 // Existing image IDs stay in place. A null slot consumes the next uploaded file.
 function readImageOrder(value, existing, fileCount) {
   if (value === undefined) return [...existing, ...Array(fileCount).fill(null)]
@@ -80,11 +104,12 @@ function readImageOrder(value, existing, fileCount) {
 
 const selectMagnet = `
   SELECT m.*,
+    (SELECT json_group_array(name ORDER BY position) FROM magnet_tags WHERE magnetId = m.id) AS tags,
     (SELECT json_group_array(id ORDER BY position) FROM images WHERE magnetId = m.id) AS images,
     (SELECT count(*) FROM comments WHERE magnetId = m.id) AS commentCount
   FROM magnets m
 `
-const unpack = row => ({ ...row, images: JSON.parse(row.images) })
+const unpack = row => ({ ...row, tags: JSON.parse(row.tags), images: JSON.parse(row.images) })
 
 export function installLibrary(api, db) {
   const getMagnet = db.prepare(selectMagnet + ' WHERE m.id = ?')
@@ -94,10 +119,29 @@ export function installLibrary(api, db) {
     return unpack(row)
   }
 
+  const tagCounts = db.prepare(`
+    SELECT name, count(*) AS count FROM magnet_tags
+    GROUP BY folded, name ORDER BY count DESC, folded
+  `)
+  api.get('/tags', (req, res) => res.json({ tags: tagCounts.all() }))
+
+  const canonicalTag = db.prepare('SELECT name FROM magnet_tags WHERE folded = ? LIMIT 1')
+  const clearTags = db.prepare('DELETE FROM magnet_tags WHERE magnetId = ?')
+  const addTag = db.prepare('INSERT INTO magnet_tags (magnetId, folded, name, position) VALUES (?, ?, ?, ?)')
+  function replaceTags(magnetId, tags) {
+    // Look up names before deleting so even a tag used only here retains its original casing.
+    const rows = Array.from(tags, ([folded, name]) => [folded, canonicalTag.get(folded)?.name ?? name])
+    clearTags.run(magnetId)
+    rows.forEach(([folded, name], position) => addTag.run(magnetId, folded, name, position))
+  }
+
   // instr treats SQL wildcards such as % and _ as literal search text.
-  const filter = `WHERE $q = '' OR instr(fold(title), $q)
-    OR instr(fold(description), $q) OR instr(fold(uri), $q)`
-  const count = db.prepare('SELECT count(*) AS total FROM magnets ' + filter)
+  const filter = `
+    WHERE ($tag = '' OR EXISTS (SELECT 1 FROM magnet_tags WHERE magnetId = m.id AND folded = $tag))
+      AND ($q = '' OR instr(fold(title), $q) OR instr(fold(description), $q) OR instr(fold(uri), $q)
+        OR EXISTS (SELECT 1 FROM magnet_tags WHERE magnetId = m.id AND instr(folded, $q)))
+  `
+  const count = db.prepare('SELECT count(*) AS total FROM magnets m ' + filter)
   const list = order => db.prepare(`${selectMagnet} ${filter} ORDER BY ${order} LIMIT ${pageSize} OFFSET $offset`)
   const lists = new Map([
     ['newest', list('m.id DESC')],
@@ -107,13 +151,15 @@ export function installLibrary(api, db) {
 
   api.get('/magnets', (req, res) => {
     const q = readText(req.query.q, 'Search', 32_768, true).toLowerCase()
+    const tag = req.query.tag ? tagName(req.query.tag).toLowerCase() : ''
     const page = Number(req.query.page ?? 1)
     const query = lists.get(req.query.sort ?? 'newest')
     if (!query || !Number.isSafeInteger(page) || page < 1 || page > Number.MAX_SAFE_INTEGER / pageSize) {
       throw new RequestError(400, 'Invalid page or sort order.')
     }
-    const { total } = count.get({ $q: q })
-    const rows = query.all({ $q: q, $offset: (page - 1) * pageSize })
+    const params = { $q: q, $tag: tag }
+    const { total } = count.get(params)
+    const rows = query.all({ ...params, $offset: (page - 1) * pageSize })
     res.json({ magnets: rows.map(unpack), total })
   })
 
@@ -137,6 +183,7 @@ export function installLibrary(api, db) {
 
   async function saveMagnet(req, res) {
     const { title, description, uri } = readFields(req.body)
+    const tags = readTags(req.body.tags)
     const previous = req.method === 'PUT' ? findMagnet(readId(req.params.id)) : null
     if (previous && req.body.updatedAt && req.body.updatedAt !== previous.updatedAt) {
       throw new RequestError(409, 'This magnet has changed. Reload before saving your edits.')
@@ -173,6 +220,7 @@ export function installLibrary(api, db) {
           VALUES (?, ?, ?, ?, ?)
         `).run(title, description, uri, now, now).lastInsertRowid
       }
+      if (tags) replaceTags(magnetId, tags)
       const insert = db.prepare('INSERT INTO images (magnetId, position, thumbnail, data) VALUES (?, ?, ?, ?)')
       let nextFile = 0
       order.forEach((imageId, position) => {

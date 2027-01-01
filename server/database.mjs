@@ -40,6 +40,15 @@ export function openDatabase(directory) {
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS magnet_tags (
+      magnetId INTEGER NOT NULL REFERENCES magnets(id) ON DELETE CASCADE,
+      folded TEXT NOT NULL,
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      PRIMARY KEY (magnetId, folded)
+    );
+    CREATE INDEX IF NOT EXISTS tags_by_name ON magnet_tags(folded, name);
+
     CREATE TABLE IF NOT EXISTS images (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       magnetId INTEGER NOT NULL REFERENCES magnets(id) ON DELETE CASCADE,
