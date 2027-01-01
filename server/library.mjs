@@ -1,3 +1,4 @@
+import express from 'express'
 import multer from 'multer'
 import sharp from 'sharp'
 import { requireAdmin } from './access.mjs'
@@ -111,7 +112,7 @@ const selectMagnet = `
 `
 const unpack = row => ({ ...row, tags: JSON.parse(row.tags), images: JSON.parse(row.images) })
 
-export function installLibrary(api, db) {
+export function installLibrary(api, db, limits) {
   const getMagnet = db.prepare(selectMagnet + ' WHERE m.id = ?')
   function findMagnet(id) {
     const row = getMagnet.get(id)
@@ -123,7 +124,7 @@ export function installLibrary(api, db) {
     SELECT name, count(*) AS count FROM magnet_tags
     GROUP BY folded, name ORDER BY count DESC, folded
   `)
-  api.get('/tags', (req, res) => res.json({ tags: tagCounts.all() }))
+  api.get('/tags', limits.reads, (req, res) => res.json({ tags: tagCounts.all() }))
 
   const canonicalTag = db.prepare('SELECT name FROM magnet_tags WHERE folded = ? LIMIT 1')
   const clearTags = db.prepare('DELETE FROM magnet_tags WHERE magnetId = ?')
@@ -149,7 +150,7 @@ export function installLibrary(api, db) {
     ['title', list('fold(m.title), m.id')],
   ])
 
-  api.get('/magnets', (req, res) => {
+  api.get('/magnets', limits.reads, (req, res) => {
     const q = readText(req.query.q, 'Search', 32_768, true).toLowerCase()
     const tag = req.query.tag ? tagName(req.query.tag).toLowerCase() : ''
     const page = Number(req.query.page ?? 1)
@@ -163,7 +164,7 @@ export function installLibrary(api, db) {
     res.json({ magnets: rows.map(unpack), total })
   })
 
-  api.get('/magnets/:id', (req, res) => {
+  api.get('/magnets/:id', limits.reads, (req, res) => {
     const magnet = findMagnet(readId(req.params.id))
     const comments = db.prepare(`
       SELECT id, author, role, body, createdAt FROM comments
@@ -174,7 +175,7 @@ export function installLibrary(api, db) {
 
   const full = db.prepare('SELECT data FROM images WHERE id = ?')
   const preview = db.prepare('SELECT coalesce(thumbnail, data) AS data FROM images WHERE id = ?')
-  api.get('/images/:id', (req, res) => {
+  api.get('/images/:id', limits.images, (req, res) => {
     const query = req.query.thumbnail === '1' ? preview : full
     const image = query.get(readId(req.params.id))
     if (!image) throw new RequestError(404, 'Image not found.')
@@ -232,15 +233,16 @@ export function installLibrary(api, db) {
     })
     res.status(previous ? 200 : 201).json({ magnet: findMagnet(id) })
   }
-  api.post('/magnets', requireAdmin, upload, saveMagnet)
-  api.put('/magnets/:id', requireAdmin, upload, saveMagnet)
-  api.delete('/magnets/:id', requireAdmin, (req, res) => {
+  const save = [requireAdmin, limits.admin, express.json({ limit: '1mb' }), upload, saveMagnet]
+  api.post('/magnets', save)
+  api.put('/magnets/:id', save)
+  api.delete('/magnets/:id', requireAdmin, limits.admin, (req, res) => {
     const result = db.prepare('DELETE FROM magnets WHERE id = ?').run(readId(req.params.id))
     if (!result.changes) throw new RequestError(404, 'Magnet not found.')
     res.status(204).end()
   })
 
-  api.post('/magnets/:id/comments', (req, res) => {
+  api.post('/magnets/:id/comments', limits.comments, express.json({ limit: '32kb' }), (req, res) => {
     const { id } = findMagnet(readId(req.params.id))
     const body = readText(req.body?.body, 'Comment', 3000)
     const { name: author, role } = req.user
@@ -250,7 +252,7 @@ export function installLibrary(api, db) {
     `).run(id, author, role, body, createdAt)
     res.status(201).json({ comment: { id: result.lastInsertRowid, author, role, body, createdAt } })
   })
-  api.delete('/magnets/:id/comments/:commentId', requireAdmin, (req, res) => {
+  api.delete('/magnets/:id/comments/:commentId', requireAdmin, limits.admin, (req, res) => {
     const result = db.prepare('DELETE FROM comments WHERE magnetId = ? AND id = ?')
       .run(readId(req.params.id), readId(req.params.commentId))
     if (!result.changes) throw new RequestError(404, 'Comment not found.')

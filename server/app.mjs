@@ -3,11 +3,12 @@ import express from 'express'
 import { installAccess } from './access.mjs'
 import { openDatabase } from './database.mjs'
 import { installLibrary } from './library.mjs'
+import { createRateLimits } from './rate-limits.mjs'
 import { RequestError } from './validation.mjs'
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url))
 
-export function createApp({ databaseDir = './database', adminKey, origin, secureCookies }) {
+export function createApp({ databaseDir = './database', adminKey, origin, secureCookies, rateLimits, now }) {
   if (typeof adminKey !== 'string' || !adminKey.length) {
     throw new Error('Set ADMIN_KEY in .env before starting the server.')
   }
@@ -29,12 +30,14 @@ export function createApp({ databaseDir = './database', adminKey, origin, secure
     next()
   })
 
+  const limits = createRateLimits(rateLimits, now)
   const db = openDatabase(databaseDir)
   app.locals.db = db
   app.get('/healthz', (req, res) => {
     db.prepare('SELECT id FROM settings').get()
     res.json({ ok: true })
   })
+  app.use(limits.requests)
   const api = express.Router()
   api.use((req, res, next) => {
     res.set('Cache-Control', 'private, no-store')
@@ -46,10 +49,9 @@ export function createApp({ databaseDir = './database', adminKey, origin, secure
     }
     next()
   })
-  api.use(express.json({ limit: '1mb' }))
   try {
-    installAccess(api, db, adminKey, secureCookies ?? publicOrigin?.startsWith('https:') ?? false)
-    installLibrary(api, db)
+    installAccess(api, db, adminKey, secureCookies ?? publicOrigin?.startsWith('https:') ?? false, limits)
+    installLibrary(api, db, limits)
   } catch (error) {
     db.close()
     throw error

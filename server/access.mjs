@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, scryptSync } from 'node:crypto'
 import { promisify } from 'node:util'
+import express from 'express'
 import { transaction } from './database.mjs'
 import { readId, readText, RequestError } from './validation.mjs'
 
@@ -33,35 +34,13 @@ function readKey(value) {
   return value
 }
 
-function loginLimiter() {
-  const attempts = new Map()
-  return (req, res, next) => {
-    const now = Date.now()
-    // Entries have a fixed lifetime and are inserted in expiration order.
-    for (const [ip, record] of attempts) {
-      if (record.expires > now) break
-      attempts.delete(ip)
-    }
-    const record = attempts.get(req.ip) ?? { count: 0, expires: now + 60_000 }
-    if (record.count >= 12 || attempts.size >= 10_000) {
-      res.set('Retry-After', String(Math.ceil((record.expires - now) / 1000)))
-      throw new RequestError(429, 'Too many attempts. Try again in a minute.')
-    }
-    attempts.set(req.ip, record)
-    record.count++
-    res.on('finish', () => {
-      if (res.statusCode === 200) record.count--
-    })
-    next()
-  }
-}
-
 export function requireAdmin(req, res, next) {
   if (req.user.role !== 'admin') throw new RequestError(403, 'Administrator access required.')
   next()
 }
 
-export function installAccess(api, db, adminKey, secureCookies) {
+export function installAccess(api, db, adminKey, secureCookies, limits) {
+  const json = express.json({ limit: '1mb' })
   const salt = db.prepare('SELECT salt FROM settings').get().salt
   configureAdministrator(db, adminKey, salt)
 
@@ -69,7 +48,7 @@ export function installAccess(api, db, adminKey, secureCookies) {
   const cookiePattern = new RegExp(`(?:^|; *)${cookieName}=([a-zA-Z0-9_-]{43})(?:;|$)`)
   const cookieOptions = { path: '/', httpOnly: true, sameSite: 'lax', secure: secureCookies }
   const sessionUser = db.prepare(`
-    SELECT k.role, k.name FROM sessions s JOIN access_keys k ON k.id = s.keyId
+    SELECT k.id, k.role, k.name FROM sessions s JOIN access_keys k ON k.id = s.keyId
     WHERE s.digest = ? AND s.expiresAt > ?
   `)
   const forgetToken = db.prepare('DELETE FROM sessions WHERE digest = ?')
@@ -79,13 +58,17 @@ export function installAccess(api, db, adminKey, secureCookies) {
     const token = req.headers.cookie?.match(cookiePattern)?.[1]
     if (token) {
       req.tokenHash = tokenDigest(token)
-      req.user = sessionUser.get(req.tokenHash, Date.now())
+      const key = sessionUser.get(req.tokenHash, Date.now())
+      if (key) {
+        req.keyId = key.id
+        req.user = { role: key.role, name: key.name }
+      }
     }
     next()
   })
 
   api.get('/session', (req, res) => res.json({ user: req.user ?? null }))
-  api.post('/login', loginLimiter(), async (req, res) => {
+  api.post('/login', limits.login, json, async (req, res) => {
     const key = findKey.get(await derive(readKey(req.body?.key), salt, 32))
     if (!key) throw new RequestError(401, 'Invalid access key.')
 
@@ -110,14 +93,14 @@ export function installAccess(api, db, adminKey, secureCookies) {
     next()
   })
 
-  api.get('/keys', requireAdmin, (req, res) => {
+  api.get('/keys', requireAdmin, limits.reads, (req, res) => {
     const keys = db.prepare(`
       SELECT id, name, createdAt, lastUsedAt FROM access_keys
       WHERE role = 'member' ORDER BY id DESC
     `).all()
     res.json({ keys })
   })
-  api.post('/keys', requireAdmin, async (req, res) => {
+  api.post('/keys', requireAdmin, limits.keys, json, async (req, res) => {
     const name = readText(req.body?.name, 'Name', 80, true)
     const digest = await derive(readKey(req.body?.key), salt, 32)
     const createdAt = new Date().toISOString()
@@ -132,7 +115,7 @@ export function installAccess(api, db, adminKey, secureCookies) {
     })
     res.status(201).json({ key })
   })
-  api.delete('/keys/:id', requireAdmin, (req, res) => {
+  api.delete('/keys/:id', requireAdmin, limits.admin, (req, res) => {
     const result = db.prepare("DELETE FROM access_keys WHERE id = ? AND role = 'member'").run(readId(req.params.id))
     if (!result.changes) throw new RequestError(404, 'Key not found.')
     res.status(204).end()
