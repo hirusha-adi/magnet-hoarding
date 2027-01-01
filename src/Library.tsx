@@ -9,6 +9,7 @@ import { api, imageUrl, useQuery, type Magnet, type User } from './api'
 import { Confirm, CopyButton, DateLabel, Retry } from './ui'
 import { Editor } from './Editor'
 import { Detail } from './Detail'
+import { TagFilter, TagLinks, tagSuffix } from './Tags'
 
 const sorts = { newest: 'Newest first', oldest: 'Oldest first', title: 'Title A–Z' }
 type Sort = keyof typeof sorts
@@ -28,8 +29,8 @@ function SortMenu({ sort, change }: { sort: Sort; change: (sort: Sort) => void }
   </Menu.Root>
 }
 
-function Entry({ magnet, admin, edit, remove }: {
-  magnet: Magnet; admin: boolean; edit: () => void; remove: () => void
+function Entry({ magnet, admin, tag, edit, remove }: {
+  magnet: Magnet; admin: boolean; tag: string; edit: () => void; remove: () => void
 }) {
   const { images, title, description, uri, id, commentCount, createdAt } = magnet
   return (
@@ -39,8 +40,9 @@ function Entry({ magnet, admin, edit, remove }: {
         {images.length > 1 && <span><ImageIcon />{images.length}</span>}
       </div>
       <div className="summary">
-        <h2><a className="truncate" href={'#magnet/' + id}>{title}</a></h2>
+        <h2><a className="truncate" href={'#magnet/' + id + tagSuffix(tag)}>{title}</a></h2>
         <p className={'truncate' + (description ? '' : ' mono')}>{description || uri}</p>
+        <TagLinks tags={magnet.tags} compact />
       </div>
       <div className="meta">
         <DateLabel date={createdAt} />
@@ -75,10 +77,12 @@ export function Library({ user, route }: { user: User; route: string }) {
   const [remove, setRemove] = useState<Magnet>()
   const [revision, setRevision] = useState(0)
   const changed = () => setRevision(r => r + 1)
-  const selected = Number(/^#magnet\/(\d+)$/.exec(route)?.[1])
-  const closeDetail = () => location.replace('#library')
+  const [path, params] = route.split('?')
+  const tag = new URLSearchParams(params).get('tag') ?? ''
+  const selected = Number(/^#magnet\/(\d+)$/.exec(path)?.[1])
+  const closeDetail = () => location.replace('#library' + tagSuffix(tag))
   const { data, error, refresh } = useQuery<{ magnets: Magnet[]; total: number }>(
-    '/magnets?' + new URLSearchParams({ q: query, sort, page: String(page) }), revision,
+    '/magnets?' + new URLSearchParams({ q: query, tag, sort, page: String(page) }), revision,
   )
   const pages = data && Math.max(1, Math.ceil(data.total / 24))
 
@@ -86,6 +90,10 @@ export function Library({ user, route }: { user: User; route: string }) {
     const timer = setTimeout(() => { setQuery(term.trim()); setPage(1) }, 200)
     return () => clearTimeout(timer)
   }, [term])
+  useEffect(() => {
+    setPage(1)
+    window.scrollTo(0, 0)
+  }, [tag])
   useEffect(() => {
     if (pages && page > pages) setPage(pages)
   }, [page, pages])
@@ -106,8 +114,9 @@ export function Library({ user, route }: { user: User; route: string }) {
     localStorage.setItem('view', value ? 'grid' : 'list')
   }
 
-  function saved() {
+  function saved(magnet: Magnet) {
     if (editor === 'add') {
+      if (tag && !magnet.tags.includes(tag)) location.hash = '#library'
       setTerm('')
       setQuery('')
       setPage(1)
@@ -124,7 +133,7 @@ export function Library({ user, route }: { user: User; route: string }) {
       <h1>Magnet library {data && <span className="count">{data.total}</span>}</h1>
       {admin && <button className="primary add" onClick={() => setEditor('add')}><Plus />Add magnet</button>}
     </div>
-    <div className="toolbar">
+    <div className="toolbar library-toolbar">
       <div className="input-box search">
         <Search size={18} />
         <input type="search" ref={input} value={term} placeholder="Search magnets…" aria-label="Search magnets"
@@ -132,6 +141,7 @@ export function Library({ user, route }: { user: User; route: string }) {
         {term ? <button aria-label="Clear search" className="ghost icon" onClick={() => { setTerm(''); input.current?.focus() }}>
           <X /></button> : <kbd>/</kbd>}
       </div>
+      <TagFilter tag={tag} revision={revision} />
       <SortMenu sort={sort} change={value => { setSort(value); setPage(1) }} />
       <div className="views">
         <button className="icon" aria-label="List view" title="List view" aria-pressed={!grid} onClick={() => setView(false)}><List /></button>
@@ -140,11 +150,13 @@ export function Library({ user, route }: { user: User; route: string }) {
     </div>
     {!data ? <Retry error={error} retry={refresh} /> : data.total === 0 ?
       <div className="empty">
-        {query ? <>
+        {query || tag ? <>
           <div className="lock"><SearchX size={22} /></div>
           <h2>No matches found</h2>
-          <p className="muted">Try another title, description or magnet URL.</p>
-          <button onClick={() => setTerm('')}>Clear search</button>
+          <p className="muted">Try another tag, title, description or magnet URL.</p>
+          <button onClick={() => { setTerm(''); location.hash = '#library' }}>
+            {tag ? 'Clear filters' : 'Clear search'}
+          </button>
         </> : <>
           <img src="/magnet.webp" alt="" />
           <h2>No magnets yet</h2>
@@ -152,7 +164,7 @@ export function Library({ user, route }: { user: User; route: string }) {
         </>}
       </div> :
       <div className={grid ? 'entries grid' : 'entries list'}>
-        {data.magnets.map(magnet => <Entry key={magnet.id} magnet={magnet} admin={admin}
+        {data.magnets.map(magnet => <Entry key={magnet.id} magnet={magnet} admin={admin} tag={tag}
           edit={() => setEditor(magnet)} remove={() => setRemove(magnet)} />)}
       </div>
     }

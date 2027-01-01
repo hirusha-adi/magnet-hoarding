@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronLeft, ChevronRight, Pencil, Send, Trash2 } from 'l
 import { toast } from 'sonner'
 import { api, errorText, imageUrl, useQuery, type Comment, type Magnet, type User } from './api'
 import { Busy, Confirm, CopyButton, DateLabel, Message, Modal, Retry } from './ui'
+import { TagLinks } from './Tags'
 
 function Gallery({ images }: { images: number[] }) {
   const [index, setIndex] = useState<number>()
@@ -108,6 +109,7 @@ export function Detail({ id, user, revision, close, edit, remove, changed }: Pro
         <button className="icon ghost" title="Delete magnet" aria-label="Delete magnet" onClick={() => remove(magnet)}><Trash2 /></button>
       </div>}
     </div>
+    <TagLinks tags={magnet.tags} />
     {magnet.description && <p className="wrap description">{magnet.description}</p>}
     {magnet.images.length > 0 && <Gallery key={magnet.images.join(',')} images={magnet.images} />}
     <input readOnly aria-label="Magnet URL" className="uri" value={magnet.uri} onFocus={e => e.target.select()} />
