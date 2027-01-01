@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react'
 
 export type User = { name: string; role: 'admin' | 'member' }
 export type AccessKey = { id: number; name: string; createdAt: string; lastUsedAt: string | null }
+export type TagSummary = { name: string; count: number }
 export type Magnet = {
   id: number
   title: string
   uri: string
   description: string
+  tags: string[]
   createdAt: string
   updatedAt: string
   images: number[]
