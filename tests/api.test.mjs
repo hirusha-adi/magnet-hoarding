@@ -132,7 +132,7 @@ test('validated magnets, literal search across fields, sorting and pagination', 
   for (let i = 1; i <= 25; i++) {
     await admin.post('/magnets', magnetForm({
       title: 'Item ' + String(i).padStart(2, '0'), uri: uri + i,
-      description: i === 1 ? '100%_complete' : '',
+      description: i === 1 ? '100%_complete' : '', tags: '["Batch"]',
     }))
   }
   const page = await admin.get('/magnets?sort=title')
@@ -141,11 +141,63 @@ test('validated magnets, literal search across fields, sorting and pagination', 
   assert.equal(page.magnets[0].title, 'Item 01')
   assert.equal((await admin.get('/magnets')).magnets[0].title, 'Item 25')
   assert.equal((await admin.get('/magnets?sort=oldest')).magnets[0].title, 'Item 01')
-  assert.equal((await admin.get('/magnets?sort=title&page=2')).magnets[0].title, 'Item 25')
+  const next = await admin.get('/magnets?sort=title&page=2&tag=batch&q=Item')
+  assert.equal(next.total, 25)
+  assert.deepEqual(next.magnets.map(m => m.title), ['Item 25'])
   await admin.get('/magnets?page=1.5', 400)
   assert.equal((await admin.get('/magnets?q=ITEM%200')).total, 9)
   assert.equal((await admin.get('/magnets?q=%25_')).total, 1)
   assert.equal((await admin.get('/magnets?q=example22')).total, 1)
+})
+
+test('members can browse tag counts, filter by an exact tag and search within it', async t => {
+  const { admin, url } = await setup(t)
+  const member = client(url)
+  await member.get('/tags', 401)
+  await admin.post('/keys', { key: 'reader' })
+  await member.post('/login', { key: 'reader' })
+  const tag = 'Cinéma & TV'
+  const { magnet } = await admin.post('/magnets', magnetForm({
+    title: 'Bravo', tags: JSON.stringify(['  Cinéma   & TV ', 'CINÉMA & TV', 'zine']),
+  }))
+  const path = '/magnets/' + magnet.id
+  await admin.post('/magnets', magnetForm({ title: 'Alpha', tags: '["cinéma & tv","Journal"]' }))
+  await member.put(path, magnetForm({ tags: '[]' }), 403)
+  assert.deepEqual((await member.get('/tags')).tags, [
+    { name: tag, count: 2 }, { name: 'Journal', count: 1 }, { name: 'zine', count: 1 },
+  ])
+  assert.deepEqual((await member.get(path)).magnet.tags, [tag, 'zine'])
+  const filter = '/magnets?tag=' + encodeURIComponent(tag.toUpperCase())
+  const results = await member.get(filter + '&sort=title&page=1')
+  assert.deepEqual(results.magnets.map(m => m.title), ['Alpha', 'Bravo'])
+  assert.ok(results.magnets.every(m => m.tags.includes(tag)))
+  assert.equal((await member.get('/magnets?tag=ciné')).total, 0)
+  assert.equal((await member.get('/magnets?q=CINÉ')).total, 2)
+  assert.equal((await member.get(filter + '&q=zine')).total, 1)
+  assert.equal((await member.get('/magnets?tag=journal&q=Bravo')).total, 0)
+
+  const revised = await admin.put(path, magnetForm({ title: 'Revised' }))
+  assert.deepEqual(revised.magnet.tags, magnet.tags)
+  await admin.put(path, magnetForm({ tags: '["journal"]' }))
+  assert.equal((await member.get(filter)).total, 1)
+  await admin.delete('/magnets/' + results.magnets[0].id)
+  assert.deepEqual((await member.get('/tags')).tags, [{ name: 'Journal', count: 1 }])
+  await admin.put(path, magnetForm({ tags: '[]' }))
+  assert.deepEqual((await member.get(path)).magnet.tags, [])
+  assert.deepEqual((await member.get('/tags')).tags, [])
+})
+
+test('invalid tag edits leave the existing tags intact', async t => {
+  const { admin } = await setup(t)
+  const names = Array.from({ length: 32 }, (_, i) => String(i).padStart(64, 'x'))
+  const { magnet } = await admin.post('/magnets', magnetForm({ tags: JSON.stringify(names) }))
+  assert.equal(magnet.tags.length, 32)
+  const path = '/magnets/' + magnet.id
+  const invalid = ['[', '{}', '["ok",0]', '[" "]', JSON.stringify(['x'.repeat(65)]), JSON.stringify([...names, 'extra'])]
+  for (const tags of invalid) {
+    await admin.put(path, magnetForm({ tags }), 400)
+  }
+  assert.deepEqual((await admin.get(path)).magnet.tags, magnet.tags)
 })
 
 test('private multi-image attachments, atomic replacement and cleanup', async t => {
@@ -162,7 +214,10 @@ test('private multi-image attachments, atomic replacement and cleanup', async t 
   assert.equal(photo.type, 'image/webp')
   assert.equal((await sharp(await photo.arrayBuffer()).metadata()).width, 3)
 
-  const fields = { title: 'Revised', imageOrder: JSON.stringify([null, second]) }
+  const fields = {
+    title: 'Revised', description: '', tags: '["Art"]',
+    imageOrder: JSON.stringify([null, second]), updatedAt: magnet.updatedAt,
+  }
   await admin.put(path, magnetForm(fields, [fake]), 400)
   await admin.put(path, magnetForm(fields), 400)
   await admin.put(path, magnetForm({ ...fields, updatedAt: 'stale' }, [image]), 409)
@@ -171,6 +226,7 @@ test('private multi-image attachments, atomic replacement and cleanup', async t 
   assert.deepEqual((await admin.get(path)).magnet, magnet)
   const { magnet: updated } = await admin.put(path, magnetForm(fields, [image]))
   assert.equal(updated.title, fields.title)
+  assert.deepEqual(updated.tags, ['Art'])
   assert.equal(updated.images.length, 2)
   assert.equal(updated.images[1], second)
   await admin.get('/images/' + first, 404)
