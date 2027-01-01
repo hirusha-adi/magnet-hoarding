@@ -1,0 +1,7 @@
+.views.key-switch { width: fit-content; margin-top: 22px; }
+.views.key-switch .icon { width: auto; padding: 0 12px; }
+.agent-endpoint { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: #ddd; }
+.agent-endpoint code { font-size: 13px; }
+@media (max-width: 420px) {
+  .views.key-switch .icon { padding: 0 8px; gap: 6px; font-size: 13px; }
+}
