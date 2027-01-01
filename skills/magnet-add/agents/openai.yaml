@@ -1,0 +1,4 @@
+interface:
+  display_name: "Magnet"
+  short_description: "Save magnet links to a private Magnet library"
+  default_prompt: "Use $magnet-add to save this magnet link to my library."
