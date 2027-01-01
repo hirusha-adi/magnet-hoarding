@@ -1,4 +1,4 @@
-# Magnet Hoard
+# Magnet
 
 A small, key-only library for magnet URLs. The app stores links, notes, images and comments in SQLite. **Open magnet** hands a link to the visitor’s torrent client. The server never downloads torrent content.
 
@@ -10,11 +10,48 @@ A small, key-only library for magnet URLs. The app stores links, notes, images a
 | Browse tag counts and filter the library by tag | Yes | Yes |
 | Post comments | Yes | Yes |
 | Add, edit and delete magnets, their images and their tags | No | Yes |
-| Delete comments and create or revoke member keys | No | Yes |
+| Delete comments and manage member keys and agent tokens | No | Yes |
 
 Set `ADMIN_KEY` in `.env` to choose the administrator key. Sign in with it, then open **Admin panel → Create key**. The optional display name appears on comments. Copy the new key before closing the dialog. Anyone with the key can sign in, so share it privately.
 
 Keys are case-sensitive, preserve whitespace and can be any nonempty, unique text. There are no length minimums or character rules. SQLite stores scrypt digests of keys. Sessions last 30 days. Revoking a member key immediately invalidates its sessions and keeps previous comments. To rotate the admin key, edit `.env` and recreate the container with `docker compose up -d`. This signs out the old administrator sessions.
+
+## Adding magnets through an agent
+
+1. Sign in as admin and open **Admin panel → Agent tokens → Create token**. Give each agent its own name. Copy the token before closing the dialog. Only its digest is stored.
+2. Set `MAGNET_BASE_URL` to `https://magnets.plzhack.me` (or `http://127.0.0.1:3984` locally) and `MAGNET_AGENT_TOKEN` to the new token in the **agent's environment**. Keep secrets out of chat, shell history and Git. The server needs no new environment variables.
+3. Install the [magnet-add skill](skills/magnet-add/SKILL.md) on the agent host with Node.js 24 or newer. For Codex, run the following from the repository root and start a new session.
+
+   ```sh
+   skill_dir="${CODEX_HOME:-$HOME/.codex}/skills"
+   mkdir -p "$skill_dir"
+   cp -R skills/magnet-add "$skill_dir/"
+   ```
+
+Ask the agent to “Use $magnet-add to save this link with the tags Linux and ISO” and include the magnet URL. The helper also works directly from this repository with the same environment settings. Pass one JSON object on standard input, replacing the example URI with your own.
+
+```sh
+node skills/magnet-add/scripts/add-magnet.mjs <<'JSON'
+{"uri":"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Example","title":"Example","tags":["Linux","ISO"]}
+JSON
+```
+
+The helper returns a link to the entry. Agent tokens can only submit magnets. They cannot sign in, list entries, edit, delete, comment or manage keys. **Revoke** stops access immediately and keeps existing submissions. Changing `ADMIN_KEY` revokes all agent tokens on restart.
+
+### HTTP API
+
+Send `POST /api/agent/magnets` with `Authorization: Bearer <agent-token>` and `Content-Type: application/json`. No session cookie or browser header is needed. Submit one JSON object per request.
+
+| Field | Accepted value |
+| --- | --- |
+| `uri` | Required magnet URL with a nonempty `xt` parameter, up to 32,768 characters |
+| `title` | Up to 250 characters. Omit to use the decoded `dn` parameter if present |
+| `description` | Optional text, up to 10,000 characters |
+| `tags` | Optional array of up to 32 distinct tag names, each up to 64 characters |
+
+The API returns **201** with `{"id":42,"created":true}` for a new entry. Sending the same URL after trimming surrounding whitespace returns **200** with `{"id":42,"created":false}` and preserves all metadata. Parameter order and encoding matter. Use the exact same URL for retries. Open `/#magnet/42` when signed in to view the entry or attach images as an admin.
+
+Invalid data returns **400**, a missing or revoked token returns **401**, and other content types return **415**. On **429**, wait for the number of seconds in `Retry-After`.
 
 ## Tags
 
@@ -37,8 +74,9 @@ Limits apply automatically. Each allowance starts full and refills evenly over t
 | Key | Images and thumbnails | 300 per minute | `RATE_LIMIT_IMAGES` |
 | Key | Comment submissions | 6 per minute | `RATE_LIMIT_COMMENTS` |
 | Key | Comment submissions over time | 30 per hour | `RATE_LIMIT_COMMENTS_HOURLY` |
-| Admin key | Magnet changes, comment deletion and key changes | 40 per minute | `RATE_LIMIT_ADMIN` |
-| Admin key | Key creation | 12 per minute | `RATE_LIMIT_KEYS` |
+| Admin key | Magnet changes, comment deletion and key or token changes | 40 per minute | `RATE_LIMIT_ADMIN` |
+| Agent token | Magnet submissions, including duplicates | 40 per minute | `RATE_LIMIT_ADMIN` |
+| Admin key | Member key and agent token creation combined | 12 per minute | `RATE_LIMIT_KEYS` |
 
 IP limits apply to one IPv4 address or IPv6 /64 network. With an HTTPS `APP_ORIGIN`, the app expects [one proxy hop](https://expressjs.com/en/guide/behind-proxies/) and uses [Caddy’s forwarded client address](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults). Keep the app port private and only allow trusted containers on the shared network. Direct local HTTP ignores forwarded addresses.
 
