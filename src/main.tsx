@@ -1,12 +1,13 @@
 import { StrictMode, useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as Menu from '@radix-ui/react-dropdown-menu'
-import { ArrowRight, ChevronDown, CircleHelp, LibraryBig, LockKeyhole, LogOut, ShieldCheck, UserRound } from 'lucide-react'
+import { ArrowRight, ChevronDown, CircleHelp, LibraryBig, LockKeyhole, LogOut, ShieldCheck, Tags, UserRound } from 'lucide-react'
 import { toast, Toaster } from 'sonner'
 import { api, errorText, useQuery, type User } from './api'
 import { Brand, Busy, KeyField, Message, Modal, Retry } from './ui'
 import { Library } from './Library'
 import { Admin } from './Admin'
+import { TagsPage } from './Tags'
 import '@fontsource-variable/geist'
 import './styles.css'
 
@@ -70,6 +71,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   }, [])
   const admin = user.role === 'admin'
   const panel = admin && route === '#admin'
+  const tags = route === '#tags'
   async function logOut() {
     try {
       await api('/logout', 'POST')
@@ -83,10 +85,11 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     <header className="bar">
       <div className="shell bar-content">
         <a href="#library" className="home"><Brand /></a>
-        {admin && <nav>
-          <a href="#library" aria-current={!panel ? 'page' : undefined}><LibraryBig />Library</a>
-          <a href="#admin" aria-current={panel ? 'page' : undefined}><ShieldCheck />Admin panel</a>
-        </nav>}
+        <nav>
+          <a href="#library" aria-current={!panel && !tags ? 'page' : undefined}><LibraryBig />Library</a>
+          <a href="#tags" aria-current={tags ? 'page' : undefined}><Tags />Tags</a>
+          {admin && <a href="#admin" aria-current={panel ? 'page' : undefined}><ShieldCheck />Admin panel</a>}
+        </nav>
         <Menu.Root>
           <Menu.Trigger className="ghost account" aria-label={'Account menu for ' + user.name}>
             <span className="avatar" aria-hidden="true"><UserRound size={16} /></span>
@@ -103,7 +106,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
       </div>
     </header>
     <main className="shell workspace">
-      {panel ? <Admin /> : <Library user={user} route={route} />}
+      {panel ? <Admin /> : tags ? <TagsPage admin={admin} /> : <Library user={user} route={route} />}
     </main>
   </>
 }
