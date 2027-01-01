@@ -69,7 +69,7 @@ export function Admin() {
   const [revoke, setRevoke] = useState<AccessKey>()
   const Icon = agent ? Bot : KeyRound
   const lastUse = agent ? 'Last used' : 'Last sign-in'
-  const endpoint = location.origin + '/api/agent/magnets'
+  const endpoint = '/api/agent/magnets'
   return <>
     <div className="heading">
       <h1>Access keys</h1>
@@ -82,7 +82,8 @@ export function Admin() {
     {agent ? <div className="muted key-hint">
       <p>Agent tokens can only add magnets. They can’t sign in, browse, edit or delete magnets.</p>
       <div className="agent-endpoint">
-        <code className="wrap">POST {endpoint}</code><CopyButton value={endpoint} label="Copy API URL" iconOnly />
+        <code className="wrap">POST <span>{location.origin}</span>{endpoint}</code>
+        <CopyButton value={location.origin + endpoint} label="Copy API URL" iconOnly />
       </div>
     </div> : <p className="muted key-hint">Members can browse the library and leave comments. Only admins can manage magnets and keys.</p>}
     {!keys ? <Retry error={error} retry={refresh} /> : keys.length === 0 ?
