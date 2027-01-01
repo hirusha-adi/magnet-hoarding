@@ -40,6 +40,21 @@ export function requireAdmin(req, res, next) {
   next()
 }
 
+export function requireAgent(db) {
+  const find = db.prepare('SELECT id FROM agent_tokens WHERE digest = ?')
+  return (req, res, next) => {
+    const token = req.get('Authorization')?.match(/^Bearer (mag_[A-Za-z0-9_-]{43})$/i)?.[1]
+    const agent = token && find.get(tokenDigest(token))
+    if (!agent) {
+      res.set('WWW-Authenticate', 'Bearer')
+      throw new RequestError(401, 'Provide a valid agent token.')
+    }
+    req.agentId = agent.id
+    req.keyId = 'agent:' + agent.id
+    next()
+  }
+}
+
 export function installAccess(api, db, adminKey, secureCookies, limits) {
   const json = express.json({ limit: '1mb' })
   const withKeySlot = limitConcurrency(4)

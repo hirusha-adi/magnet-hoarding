@@ -2,7 +2,7 @@ import { promisify } from 'node:util'
 import express from 'express'
 import multer from 'multer'
 import sharp from 'sharp'
-import { requireAdmin } from './access.mjs'
+import { requireAdmin, requireAgent } from './access.mjs'
 import { transaction } from './database.mjs'
 import { limitConcurrency } from './rate-limits.mjs'
 import { readId, readText, RequestError } from './validation.mjs'
@@ -55,14 +55,14 @@ async function encodeImage(file) {
   }
 }
 
-function readFields(body) {
-  const title = readText(body?.title, 'Title', 250)
+function readFields(body, { useDisplayName = false } = {}) {
   const description = readText(body?.description, 'Description', 10_000, true)
   const uri = readText(body?.uri, 'Magnet URL', 32_768)
-  if (!/^magnet:\?/i.test(uri) || /[\r\n\t]/.test(uri) ||
-      !new URL(uri).searchParams.getAll('xt').some(value => value.trim())) {
+  const params = /^magnet:\?/i.test(uri) && new URL(uri).searchParams
+  if (!params || /[\r\n\t]/.test(uri) || !params.getAll('xt').some(value => value.trim())) {
     throw new RequestError(400, 'Enter a magnet URL with an xt parameter.')
   }
+  const title = readText(useDisplayName && body.title === undefined ? params.get('dn') : body.title, 'Title', 250)
   return { title, description, uri }
 }
 
@@ -115,7 +115,7 @@ const selectMagnet = `
 `
 const unpack = row => ({ ...row, tags: JSON.parse(row.tags), images: JSON.parse(row.images) })
 
-export function installLibrary(api, db, limits) {
+export function installLibrary(api, db, limits, agent) {
   const getMagnet = db.prepare(selectMagnet + ' WHERE m.id = ?')
   function findMagnet(id) {
     const row = getMagnet.get(id)
@@ -185,6 +185,36 @@ export function installLibrary(api, db, limits) {
     res.type('image/webp').end(image.data)
   })
 
+  const insertMagnet = db.prepare(`
+    INSERT INTO magnets (title, description, uri, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
+  `)
+  const existing = db.prepare('SELECT id FROM magnets WHERE uri = ? ORDER BY id LIMIT 1')
+  const touchAgent = db.prepare('UPDATE agent_tokens SET lastUsedAt = ? WHERE id = ?')
+  agent.post('/magnets', requireAgent(db), limits.admin, express.json({ limit: '1mb' }), (req, res) => {
+    if (!req.is('application/json')) throw new RequestError(415, 'Send application/json.')
+    const body = req.body
+    if (!body || Array.isArray(body) ||
+        Object.keys(body).some(key => !['uri', 'title', 'description', 'tags'].includes(key))) {
+      throw new RequestError(400, 'Send one object with uri, title, description and tags only.')
+    }
+    if (body.tags !== undefined && !Array.isArray(body.tags)) {
+      throw new RequestError(400, 'Tags must be an array.')
+    }
+    const { title, description, uri } = readFields(body, { useDisplayName: true })
+    const tags = readTags(body.tags)
+    const now = new Date().toISOString()
+    const result = transaction(db, () => {
+      // Recheck revocation after reading the body. Serialize lookup and insert for safe retries.
+      if (!touchAgent.run(now, req.agentId).changes) throw new RequestError(401, 'Agent token revoked.')
+      const match = existing.get(uri)
+      if (match) return { id: match.id, created: false }
+      const id = insertMagnet.run(title, description, uri, now, now).lastInsertRowid
+      if (tags) replaceTags(id, tags)
+      return { id, created: true }
+    })
+    res.status(result.created ? 201 : 200).json(result)
+  })
+
   async function saveMagnet(req, res) {
     await upload(req, res)
     const { title, description, uri } = readFields(req.body)
@@ -220,10 +250,7 @@ export function installLibrary(api, db, limits) {
           }
         }
       } else {
-        magnetId = db.prepare(`
-          INSERT INTO magnets (title, description, uri, createdAt, updatedAt)
-          VALUES (?, ?, ?, ?, ?)
-        `).run(title, description, uri, now, now).lastInsertRowid
+        magnetId = insertMagnet.run(title, description, uri, now, now).lastInsertRowid
       }
       if (tags) replaceTags(magnetId, tags)
       const insert = db.prepare('INSERT INTO images (magnetId, position, thumbnail, data) VALUES (?, ?, ?, ?)')

@@ -41,17 +41,24 @@ export function createApp({ databaseDir = './database', adminKey, origin, secure
   const api = express.Router()
   api.use((req, res, next) => {
     res.set('Cache-Control', 'private, no-store')
-    if (!['GET', 'HEAD'].includes(req.method)) {
-      const differentOrigin = publicOrigin && req.headers.origin && req.headers.origin !== publicOrigin
-      if (differentOrigin || req.get('X-Requested-With') !== 'Magnet') {
-        throw new RequestError(403, 'Request could not be verified.')
-      }
+    const differentOrigin = publicOrigin && req.headers.origin && req.headers.origin !== publicOrigin
+    if (!['GET', 'HEAD'].includes(req.method) && differentOrigin) {
+      throw new RequestError(403, 'Request could not be verified.')
+    }
+    next()
+  })
+  // The agent route uses bearer authentication exclusively, before any cookie handling.
+  const agent = express.Router()
+  api.use('/agent', agent)
+  api.use((req, res, next) => {
+    if (!['GET', 'HEAD'].includes(req.method) && req.get('X-Requested-With') !== 'Magnet') {
+      throw new RequestError(403, 'Request could not be verified.')
     }
     next()
   })
   try {
     installAccess(api, db, adminKey, secureCookies ?? publicOrigin?.startsWith('https:') ?? false, limits)
-    installLibrary(api, db, limits)
+    installLibrary(api, db, limits, agent)
   } catch (error) {
     db.close()
     throw error

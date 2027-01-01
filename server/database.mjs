@@ -49,6 +49,7 @@ export function openDatabase(directory) {
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS magnets_uri ON magnets(uri);
     CREATE TABLE IF NOT EXISTS magnet_tags (
       magnetId INTEGER NOT NULL REFERENCES magnets(id) ON DELETE CASCADE,
       folded TEXT NOT NULL,
