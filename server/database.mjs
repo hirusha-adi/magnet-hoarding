@@ -32,6 +32,15 @@ export function openDatabase(directory) {
     );
     CREATE INDEX IF NOT EXISTS sessions_key ON sessions(keyId);
 
+    CREATE TABLE IF NOT EXISTS agent_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      adminId INTEGER NOT NULL REFERENCES access_keys(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      digest TEXT UNIQUE NOT NULL,
+      createdAt TEXT NOT NULL,
+      lastUsedAt TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS magnets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,

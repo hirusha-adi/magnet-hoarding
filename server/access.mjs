@@ -122,4 +122,25 @@ export function installAccess(api, db, adminKey, secureCookies, limits) {
     if (!result.changes) throw new RequestError(404, 'Key not found.')
     res.status(204).end()
   })
+
+  api.get('/agent-tokens', requireAdmin, limits.reads, (req, res) => {
+    const tokens = db.prepare(`
+      SELECT id, name, createdAt, lastUsedAt FROM agent_tokens ORDER BY id DESC
+    `).all()
+    res.json({ tokens })
+  })
+  api.post('/agent-tokens', requireAdmin, limits.keys, json, (req, res) => {
+    const name = readText(req.body?.name, 'Token name', 80)
+    const token = 'mag_' + randomBytes(32).toString('base64url')
+    const createdAt = new Date().toISOString()
+    const { lastInsertRowid: id } = db.prepare(`
+      INSERT INTO agent_tokens (adminId, name, digest, createdAt) VALUES (?, ?, ?, ?)
+    `).run(req.keyId, name, tokenDigest(token), createdAt)
+    res.status(201).json({ token, agent: { id, name, createdAt, lastUsedAt: null } })
+  })
+  api.delete('/agent-tokens/:id', requireAdmin, limits.admin, (req, res) => {
+    const result = db.prepare('DELETE FROM agent_tokens WHERE id = ?').run(readId(req.params.id))
+    if (!result.changes) throw new RequestError(404, 'Token not found.')
+    res.status(204).end()
+  })
 }
