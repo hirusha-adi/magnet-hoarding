@@ -1,0 +1,22 @@
+services:
+  magnets:
+    build: .
+    container_name: hirusha-magnets
+    restart: unless-stopped
+    environment:
+      ADMIN_KEY: "${ADMIN_KEY:?Set ADMIN_KEY in .env}"
+      APP_ORIGIN: "${APP_ORIGIN:-https://magnets.plzhack.me}"
+    # Rootless Docker maps UID 0 to the host user who owns ./database.
+    user: "${APP_USER:-0:0}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    volumes:
+      - ./database:/database
+    expose:
+      - "3000"
+    networks: [intranet_1]
+
+networks:
+  intranet_1:
+    external: true

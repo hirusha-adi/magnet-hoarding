@@ -1,0 +1,3 @@
+magnets.plzhack.me {
+	reverse_proxy hirusha-magnets:3000
+}
