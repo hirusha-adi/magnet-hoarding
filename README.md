@@ -24,6 +24,28 @@ In **Add magnet** or **Edit magnet**, type a tag and press Enter or comma. The p
 
 Select a tag in the directory, on a magnet or in the **All tags** menu to filter the library. You can search and sort within the results. The selected tag stays in the URL when you open and close a magnet.
 
+## Rate limits
+
+Limits apply automatically. Each allowance starts full and refills evenly over the period shown. For example, a member can post six comments in a burst, then earns one more every ten seconds while the hourly allowance lasts. Requests must fit every applicable limit.
+
+| Scope | Action | Default allowance | .env setting |
+| --- | --- | --- | --- |
+| IP | All requests except the health check | 600 per minute | `RATE_LIMIT_REQUESTS` |
+| IP | Sign-in attempts, including successes | 12 per minute | `RATE_LIMIT_LOGIN` |
+| IP | Failed sign-ins | 30 per 15 minutes | `RATE_LIMIT_FAILURES` |
+| Key | Search, tags, magnet details and key lists | 120 per minute | `RATE_LIMIT_READS` |
+| Key | Images and thumbnails | 300 per minute | `RATE_LIMIT_IMAGES` |
+| Key | Comment submissions | 6 per minute | `RATE_LIMIT_COMMENTS` |
+| Key | Comment submissions over time | 30 per hour | `RATE_LIMIT_COMMENTS_HOURLY` |
+| Admin key | Magnet changes, comment deletion and key changes | 40 per minute | `RATE_LIMIT_ADMIN` |
+| Admin key | Key creation | 12 per minute | `RATE_LIMIT_KEYS` |
+
+IP limits apply to one IPv4 address or IPv6 /64 network. With an HTTPS `APP_ORIGIN`, the app expects [one proxy hop](https://expressjs.com/en/guide/behind-proxies/) and uses [Caddy’s forwarded client address](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults). Keep the app port private and only allow trusted containers on the shared network. Direct local HTTP ignores forwarded addresses.
+
+All sessions of a key share its allowances. Invalid submissions count toward their action limits. To bound peak resource use, the process also handles at most four simultaneous key checks or creations and two simultaneous magnet saves. A blocked request returns [HTTP 429](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429) with `Retry-After` in seconds. Sign-in and comment forms keep the text and show a countdown.
+
+To tune a limit, set a positive integer in `.env` and run `docker compose up -d`. Counters live in memory for this single-container deployment. They reset on restart and are separate for each replica.
+
 ## Local use
 
 Use Node.js 24 or newer. In a fresh checkout, copy `.env.example` to `.env`, set `ADMIN_KEY` and keep the other settings commented out.
