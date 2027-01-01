@@ -26,6 +26,14 @@ export function imageUrl(id: number, thumbnail = false) {
   return '/api/images/' + id + (thumbnail ? '?thumbnail=1' : '')
 }
 
+class RateLimitError extends Error {
+  readonly seconds: number
+  constructor(message: string, seconds: number) {
+    super(message)
+    this.seconds = seconds
+  }
+}
+
 export async function api<T = void>(
   path: string, method = 'GET', body?: object, signal?: AbortSignal,
 ): Promise<T> {
@@ -40,6 +48,9 @@ export async function api<T = void>(
   const data = await response.json().catch(() => {
     throw new Error('Could not reach the library. Try again in a moment.')
   })
+  if (response.status === 429) {
+    throw new RateLimitError(data.error, Number(response.headers.get('Retry-After')) || 1)
+  }
   if (!response.ok) throw new Error(data.error || 'Something went wrong. Please try again.')
   return data
 }
@@ -47,6 +58,32 @@ export async function api<T = void>(
 export function errorText(error: unknown) {
   return error instanceof Error && !(error instanceof TypeError)
     ? error.message : 'Could not reach the library. Check your connection and try again.'
+}
+
+// Keep the draft intact during a cooldown. Never automatically resend a write.
+export function useFormError() {
+  const [error, setError] = useState('')
+  const [deadline, setDeadline] = useState(0)
+  const [now, setNow] = useState(Date.now)
+  const retryIn = Math.max(0, Math.ceil((deadline - now) / 1000))
+  useEffect(() => {
+    if (!deadline) return
+    const timer = window.setInterval(() => {
+      const time = Date.now()
+      setNow(time)
+      if (time >= deadline) setDeadline(0)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [deadline])
+
+  function report(err: unknown) {
+    if (err instanceof RateLimitError) {
+      const time = Date.now()
+      setNow(time)
+      setDeadline(time + err.seconds * 1000)
+    } else setError(errorText(err))
+  }
+  return { error: retryIn ? 'Too many requests.' : error, retryIn, report, clear: () => setError('') }
 }
 
 // Cancel obsolete requests when changing a search, page or selected magnet.

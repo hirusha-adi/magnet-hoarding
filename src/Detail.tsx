@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pencil, Send, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, errorText, imageUrl, useQuery, type Comment, type Magnet, type User } from './api'
+import { api, imageUrl, useFormError, useQuery, type Comment, type Magnet, type User } from './api'
 import { Busy, Confirm, CopyButton, DateLabel, Message, Modal, Retry } from './ui'
 import { TagLinks } from './Tags'
 
@@ -40,20 +40,20 @@ function Comments({ comments, path, user, changed }: {
 }) {
   const [body, setBody] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const { error, retryIn, report, clear } = useFormError()
   const [remove, setRemove] = useState<number>()
   async function post(event: FormEvent) {
     event.preventDefault()
-    if (busy || !body.trim()) return
+    if (busy || retryIn || !body.trim()) return
     setBusy(true)
-    setError('')
+    clear()
     try {
       await api(path, 'POST', { body })
       setBody('')
       changed()
       toast.success('Comment posted')
     } catch (err) {
-      setError(errorText(err))
+      report(err)
     } finally {
       setBusy(false)
     }
@@ -66,7 +66,9 @@ function Comments({ comments, path, user, changed }: {
         onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') e.currentTarget.form?.requestSubmit() }} />
       <div className="comment-submit">
         <span className="truncate">Posting as <strong>{user.name}</strong></span>
-        <button className="primary" disabled={busy || !body.trim()}>{busy ? <Busy /> : <Send />}Post comment</button>
+        <button className="primary" disabled={busy || !!retryIn || !body.trim()}>
+          {retryIn ? 'Retry in ' + retryIn + 's' : <>{busy ? <Busy /> : <Send />}Post comment</>}
+        </button>
       </div>
       <Message>{error}</Message>
     </form>

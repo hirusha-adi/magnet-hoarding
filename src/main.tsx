@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import { ArrowRight, ChevronDown, CircleHelp, LibraryBig, LockKeyhole, LogOut, ShieldCheck, Tags, UserRound } from 'lucide-react'
 import { toast, Toaster } from 'sonner'
-import { api, errorText, useQuery, type User } from './api'
+import { api, errorText, useFormError, useQuery, type User } from './api'
 import { Brand, Busy, KeyField, Message, Modal, Retry } from './ui'
 import { Library } from './Library'
 import { Admin } from './Admin'
@@ -14,18 +14,19 @@ import './styles.css'
 function Login({ onLogin }: { onLogin: (user: User) => void }) {
   const [key, setKey] = useState('')
   const [help, setHelp] = useState(false)
-  const [error, setError] = useState('')
+  const { error, retryIn, report, clear } = useFormError()
   const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (busy || retryIn) return
     setBusy(true)
-    setError('')
+    clear()
     try {
       const result = await api<{ user: User }>('/login', 'POST', { key })
       onLogin(result.user)
     } catch (err) {
-      setError(errorText(err))
+      report(err)
       setBusy(false)
     }
   }
@@ -42,10 +43,10 @@ function Login({ onLogin }: { onLogin: (user: User) => void }) {
           <h1>Welcome back</h1>
           <p className="muted">Enter your key to access the magnet library.</p>
           <form onSubmit={submit}>
-            <KeyField value={key} change={value => { setKey(value); setError('') }} />
+            <KeyField value={key} change={value => { setKey(value); clear() }} />
             <Message>{error}</Message>
-            <button className="primary unlock" disabled={busy}>
-              {busy ? <Busy /> : <>Unlock library <ArrowRight size={18} /></>}
+            <button className="primary unlock" disabled={busy || !!retryIn}>
+              {retryIn ? 'Retry in ' + retryIn + 's' : busy ? <Busy /> : <>Unlock library <ArrowRight size={18} /></>}
             </button>
           </form>
           <div className="help-line">
