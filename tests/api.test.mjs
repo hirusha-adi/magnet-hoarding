@@ -23,7 +23,8 @@ function magnetForm(fields = {}, images = []) {
 function client(url, extraHeaders = {}) {
   let cookie
   async function request(method, path, data, status) {
-    const headers = { 'X-Requested-With': 'Magnet', ...extraHeaders }
+    const headers = { ...extraHeaders }
+    if (path !== '/agent/magnets') headers['X-Requested-With'] = 'Magnet'
     if (cookie) headers.Cookie = cookie
     const isJson = data !== undefined && !(data instanceof FormData)
     if (isJson) headers['Content-Type'] = 'application/json'
@@ -187,6 +188,74 @@ test('key-only sessions, exact free-form key matching and immediate revocation',
   await guest.post('/login', { key: value }, 401)
   await admin.post('/logout', undefined, 204)
   await admin.get('/keys', 401)
+})
+
+async function createAgent(admin, url, name = 'Importer') {
+  const { token, agent } = await admin.post('/agent-tokens', { name }, 201)
+  const importer = client(url, { Authorization: 'Bearer ' + token })
+  return { token, agent, importer }
+}
+
+test('only admins manage agent tokens and bearer access is limited to submissions', async t => {
+  const { admin, url } = await setup(t)
+  const { token, agent, importer } = await createAgent(admin, url)
+  assert.ok(token && agent.id && agent.createdAt)
+  assert.equal(agent.name, 'Importer')
+  assert.equal(agent.lastUsedAt, null)
+  assert.deepEqual(Object.keys(agent).sort(), ['createdAt', 'id', 'lastUsedAt', 'name'])
+  assert.deepEqual(await admin.get('/agent-tokens'), { tokens: [agent] })
+
+  await admin.post('/keys', { key: 'reader' })
+  const visitor = client(url)
+  for (const status of [401, 403]) {
+    if (status === 403) await visitor.post('/login', { key: 'reader' })
+    await visitor.get('/agent-tokens', status)
+    await visitor.post('/agent-tokens', { name: 'Denied' }, status)
+    await visitor.delete('/agent-tokens/' + agent.id, status)
+  }
+  await importer.post('/login', { key: token }, 401)
+  await importer.get('/magnets', 401)
+  await importer.post('/magnets', magnetForm(), 401)
+  await admin.post('/agent/magnets', { uri }, 401)
+  await client(url, { Authorization: 'Bearer invalid' }).post('/agent/magnets', { uri }, 401)
+  await importer.post('/agent/magnets', { uri }, 201)
+  assert.ok((await admin.get('/agent-tokens')).tokens[0].lastUsedAt)
+  await admin.delete('/agent-tokens/' + agent.id)
+  await importer.post('/agent/magnets', { uri }, 401)
+  assert.deepEqual((await admin.get('/agent-tokens')).tokens, [])
+})
+
+test('agent JSON submissions validate fields, use display names and preserve existing metadata', async t => {
+  const { admin, url } = await setup(t)
+  const { importer } = await createAgent(admin, url)
+  const submit = (data, status) => importer.post('/agent/magnets', data, status)
+  await submit(magnetForm(), 415)
+  await submit({ uri: 'https://example.org/', title: 'Bad URI' }, 400)
+  await submit({ uri: uri.split('&')[0] }, 400)
+  await submit({ uri, tags: '["Cinema"]' }, 400)
+  await submit({ uri, tags: ['ok', 1] }, 400)
+  await submit({ uri, images: [] }, 400)
+  assert.equal((await admin.get('/magnets')).total, 0)
+
+  const fields = { uri, title: 'Title', description: 'Details', tags: ['Cinema', 'TV'] }
+  const { id } = await submit(fields, 201)
+  assert.deepEqual(await submit({ uri, title: 'Different' }, 200), { id, created: false })
+  const { magnet } = await admin.get('/magnets/' + id)
+  for (const [key, value] of Object.entries(fields)) assert.deepEqual(magnet[key], value)
+  const auto = await submit({ uri: uri + '%20file' }, 201)
+  assert.deepEqual(auto, { id: auto.id, created: true })
+  assert.equal((await admin.get('/magnets/' + auto.id)).magnet.title, 'example file')
+  assert.equal((await admin.get('/magnets')).total, 2)
+})
+
+test('each agent gets a separate write quota from the admin and other agents', async t => {
+  const { admin, url } = await setup(t, { rateLimits: { admin: 2 }, now: () => 0 })
+  const { importer: first } = await createAgent(admin, url, 'First')
+  const { importer: second } = await createAgent(admin, url, 'Second')
+  await first.post('/agent/magnets', { uri }, 201)
+  await first.post('/agent/magnets', { uri: uri + '2' }, 201)
+  await first.post('/agent/magnets', { uri: uri + '3' }, 429)
+  await second.post('/agent/magnets', { uri: uri + '3' }, 201)
 })
 
 test('members can read and comment, only admins can manage entries and moderate', async t => {
@@ -375,12 +444,21 @@ test('HTTPS origin, session cookies and key rotation across restarts', async t =
   assert.match(cookie, /; Secure/)
   assert.match(cookie, /; SameSite=Lax/)
   const session = { headers: { cookie: cookie.split(';')[0] } }
+  const withoutHeader = await fetch(url + '/api/agent-tokens', {
+    method: 'POST', headers: { ...session.headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'Denied' }),
+  })
+  assert.equal(withoutHeader.status, 403)
+  const { token } = await createAgent(client(url, session.headers), url)
+  const bearer = { Authorization: 'Bearer ' + token }
   await stop()
   await start(adminKey)
   assert.equal((await fetch(url + '/api/keys', session)).status, 200)
+  await client(url, bearer).post('/agent/magnets', { uri }, 201)
   await stop()
   await start('changed')
   assert.equal((await fetch(url + '/api/keys', session)).status, 401)
+  await client(url, bearer).post('/agent/magnets', { uri }, 401)
   assert.equal((await fetch(url + '/api/login', login)).status, 401)
   await client(url).post('/login', { key: 'changed' })
 })
