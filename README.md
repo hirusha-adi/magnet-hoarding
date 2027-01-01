@@ -6,14 +6,23 @@ A small, key-only library for magnet URLs. The app stores links, notes, images a
 
 | Capability | Member key | Admin key |
 | --- | --- | --- |
-| Search titles, descriptions and URLs, view images, open and copy links | Yes | Yes |
+| Search titles, descriptions, URLs and tags, view images, open and copy links | Yes | Yes |
+| Browse tag counts and filter the library by tag | Yes | Yes |
 | Post comments | Yes | Yes |
-| Add, edit and delete magnets and their images | No | Yes |
+| Add, edit and delete magnets, their images and their tags | No | Yes |
 | Delete comments and create or revoke member keys | No | Yes |
 
 Set `ADMIN_KEY` in `.env` to choose the administrator key. Sign in with it, then open **Admin panel → Create key**. The optional display name appears on comments. Copy the new key before closing the dialog. Anyone with the key can sign in, so share it privately.
 
 Keys are case-sensitive, preserve whitespace and can be any nonempty, unique text. There are no length minimums or character rules. SQLite stores scrypt digests of keys. Sessions last 30 days. Revoking a member key immediately invalidates its sessions and keeps previous comments. To rotate the admin key, edit `.env` and recreate the container with `docker compose up -d`. This signs out the old administrator sessions.
+
+## Tags
+
+In **Add magnet** or **Edit magnet**, type a tag and press Enter or comma. The plus button also adds a tag. Saving the magnet also adds any tag still in the field. Use the × on a tag to remove it from that magnet. A magnet can have up to 32 tags of 64 characters each.
+
+**Tags** lists every tag in use, ordered by magnet count from highest to lowest, with ties sorted alphabetically. A magnet counts once per tag, even if you enter the same tag with different capitalization. Removing the last magnet associated with a tag removes it from the directory.
+
+Select a tag in the directory, on a magnet or in the **All tags** menu to filter the library. You can search and sort within the results. The selected tag stays in the URL when you open and close a magnet.
 
 ## Local use
 
